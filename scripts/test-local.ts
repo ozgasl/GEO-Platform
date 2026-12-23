@@ -219,6 +219,9 @@ async function main() {
   assert(isSitemapIncomplete(0, 47) === false, 'isSitemapIncomplete: 0 URL (parse edilemeyen index) → ceza yok')
   assert(isSitemapIncomplete(null, 47) === false, 'isSitemapIncomplete: null URL → ceza yok')
 
+  assert(isSitemapIncomplete(24, 25) === false, 'isSitemapIncomplete: 24 URL / 25 sayfa → fark otomatik eklenen ana sayfa, eksik değil')
+  assert(isSitemapIncomplete(23, 25) === true, 'isSitemapIncomplete: 23 URL / 25 sayfa → eksik')
+
   const manyPages = Array.from({ length: 12 }, (_, i) =>
     makePage({ url: `https://example.com/p${i}`, contentHash: `h${i}` }))
 
@@ -288,6 +291,36 @@ async function main() {
     ),
     'Ürün sayfasında Product schema eksikse HIGH issue'
   )
+
+  // Yalnızca verilen sayfa için istenen (Product/Article) schema türlerini döndürür
+  const requiredSchemas = (url: string, jsonLdSchemas: unknown[] = []) =>
+    checkBasicSchema(makeSnapshot({
+      pages: [makePage({ url, jsonLdSchemas: jsonLdSchemas as Record<string, unknown>[] })],
+    })).map(i => (i.actionPayload as { schemaType?: string }).schemaType)
+
+  // Liste sayfaları tekil ürün/yazı değildir
+  for (const path of ['/tr/urunler/', '/en/products/', '/urunler', '/shop/', '/tr/blog/']) {
+    assert(requiredSchemas(`https://example.com${path}`).length === 0, `Liste sayfası ${path} → Product/Article istenmez`)
+  }
+  assert(requiredSchemas('https://example.com/urunler/pompalar/', [{ '@type': 'CollectionPage' }]).length === 0,
+    'CollectionPage bildiren kategori sayfası → Product istenmez')
+  assert(requiredSchemas('https://example.com/tr/urunler/orma/').includes('Product'),
+    'Ürün detay sayfası → Product hâlâ istenir')
+  assert(requiredSchemas('https://example.com/tr/blog/yazi-1/').includes('Article'),
+    'Blog yazısı → Article hâlâ istenir')
+
+  // @graph ve dizi biçimindeki JSON-LD
+  const productUrl = 'https://example.com/products/widget'
+  assert(requiredSchemas(productUrl, [{ '@context': 'https://schema.org', '@graph': [{ '@type': 'BreadcrumbList' }, { '@type': ['SoftwareApplication', 'Product'] }] }]).length === 0,
+    '@graph içindeki Product algılanır')
+  assert(requiredSchemas(productUrl, [[{ '@type': 'Product' }]]).length === 0,
+    'Dizi biçimindeki JSON-LD içindeki Product algılanır')
+  assert(requiredSchemas('https://example.com/', [{ '@graph': [{ '@type': 'Organization' }] }]).length === 0,
+    '@graph içindeki Organization algılanır')
+  assert(requiredSchemas(productUrl, [{ '@type': 'ItemList', itemListElement: [{ '@type': 'Product' }] }]).includes('Product'),
+    'ItemList içine gömülü Product, sayfanın kendi Product schema\'sı sayılmaz')
+  assert(requiredSchemas(productUrl, [null, 'x', { '@graph': null }]).includes('Product'),
+    'Bozuk JSON-LD değerleri çökmeye yol açmaz')
 
   // BÖLÜM 6: runAllRules entegrasyon
   console.log('\n' + bold('6. runAllRules — Tüm Kurallar Entegrasyon'))

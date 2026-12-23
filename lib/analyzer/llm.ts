@@ -1,5 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk'
 import type { ContentIssue, PageSnapshot, SnapshotData } from '@/lib/types'
+import { getSchemaTypes } from './schema'
 
 // Maliyet/performans dengesi için claude-sonnet-4-5 kullanıyoruz.
 // Güncellemek için bu sabiti değiştirin.
@@ -27,7 +28,7 @@ export async function analyzePageContent(pages: PageSnapshot[]): Promise<Content
     h2Array: p.h2Array.slice(0, 8),
     wordCount: p.wordCount,
     faqCount: p.faqBlocks.length,
-    existingSchemas: p.jsonLdSchemas.map(s => (s as { '@type'?: string })['@type'] ?? 'Unknown'),
+    existingSchemas: getSchemaTypes(p.jsonLdSchemas),
     faqSamples: p.faqBlocks.slice(0, 3).map(f => f.question),
   }))
 

@@ -20,12 +20,14 @@ const SITEMAP_MIN_PAGES = 10
 /**
  * Sitemap'in eksik olup olmadığını belirler — hem panel notu hem de issue üretimi için TEK kaynak.
  * Yalnızca sitemap, taranan sayfa sayısından AZ URL içerdiğinde eksik sayılır.
+ * Tarayıcı ana sayfayı (/) sitemap'te olmasa da her zaman ekler; bu yüzden 1 sayfalık fark eksik değildir
+ * (ör. / → canonical /tr/ olan çok dilli sitelerde sitemap'in / içermemesi doğrudur).
  * urlCount 0/null ise (genelde parse edilemeyen sitemap index'i) cezalandırmaz.
  */
 export function isSitemapIncomplete(urlCount?: number | null, crawledPageCount?: number | null): boolean {
   if (urlCount == null || urlCount <= 0) return false
   if (crawledPageCount == null || crawledPageCount < SITEMAP_MIN_PAGES) return false
-  return urlCount < crawledPageCount
+  return urlCount < crawledPageCount - 1
 }
 
 /**
