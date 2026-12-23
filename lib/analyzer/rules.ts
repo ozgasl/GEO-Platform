@@ -1,6 +1,7 @@
 import type { IssueInput, SnapshotData, PageSnapshot } from '@/lib/types'
 import { t } from '@/lib/i18n'
 import { scoreAiBotAccess, isSitemapIncomplete, isThrottledOrUnknownStatus } from './quality'
+import { getSchemaTypes } from './schema'
 
 // ----- Yardımcı -----
 
@@ -279,6 +280,7 @@ export function checkBasicSchema(snapshot: SnapshotData, locale: string = 'tr'):
     try {
       const path = new URL(p.url).pathname.toLowerCase()
       if (path === '/') return false
+      if (isListingPage(p, /^(products?|urunler?|shop|magaza|catalog|katalog)$/)) return false
 
       // Bilinen alt-dizin pattern'ları
       if (/\/(products?|urunler?|shop|magaza|catalog|katalog)\//.test(path)) return true
@@ -317,6 +319,7 @@ export function checkBasicSchema(snapshot: SnapshotData, locale: string = 'tr'):
   const blogPages = snapshot.pages.filter(p => {
     try {
       const path = new URL(p.url).pathname.toLowerCase()
+      if (isListingPage(p, /^(blog|yazi|makale|news)$/)) return false
       return /\/(blog|yazi|makale|news)\//.test(path)
     } catch {
       return false
@@ -344,12 +347,16 @@ export function checkBasicSchema(snapshot: SnapshotData, locale: string = 'tr'):
 }
 
 function hasSchemaType(page: PageSnapshot, types: string[]): boolean {
-  return page.jsonLdSchemas.some(schema => {
-    const type = (schema as { '@type'?: string | string[] })['@type']
-    if (!type) return false
-    const typeArray = Array.isArray(type) ? type : [type]
-    return typeArray.some(t => types.some(target => t.includes(target)))
-  })
+  return getSchemaTypes(page.jsonLdSchemas).some(t => types.some(target => t.includes(target)))
+}
+
+/**
+ * Liste sayfası mı (ör. /tr/urunler/, /blog/)? Tekil ürün/yazı olmadığından Product/Article beklenmez.
+ * Bölümün kök adresi veya kendini CollectionPage olarak bildiren sayfa liste sayılır.
+ */
+function isListingPage(page: PageSnapshot, sectionPattern: RegExp): boolean {
+  const lastSegment = new URL(page.url).pathname.toLowerCase().split('/').filter(Boolean).pop() ?? ''
+  return sectionPattern.test(lastSegment) || hasSchemaType(page, ['CollectionPage'])
 }
 
 /**
