@@ -107,6 +107,7 @@ console.log('Tamamlandi')
 lib/
   crawler/index.ts       — discoverUrls, prioritizeUrls, crawlSite (DB'ye kaydeder)
   crawler/pipeline.ts    — runCrawlPipeline(): crawl+analiz+kuyruk (tam akış)
+  crawler/analyze.ts     — analyzeCrawl(): başarısız tarama + AI bot engeli kontrolü, sonra runAnalysis
   analyzer/rules.ts      — 6 deterministik kural
   analyzer/llm.ts        — Claude API: analyzePageContent, generateLlmsTxt, generateSchemaMarkup
   analyzer/index.ts      — runAnalysis(): kural + LLM, idempotent
@@ -145,6 +146,7 @@ components/dashboard/
 - **LLM sonucu taşıma:** değişmeyen sayfalar yeniden analiz edilmez; sonuçları önceki snapshot'ın `technicalDetails.analysis` kaydından taşınır (reddedilenler DISMISSED kalır). Kayıt yoksa sayfa yeniden analiz edilir
 - **`contentHash` = LLM'e giden özetin hash'i** (`lib/analyzer/page-summary.ts`); LLM girdisine alan eklersen oraya ekle
 - **LLM hatası sessiz geçilmez:** `analysis.failedUrls` doluysa `assessCrawlConfidence` PARTIAL ("Eksik analiz") döner → skor ve skorlu e-posta üretilmez
+- **Tarama → analiz tek yerden:** `analyzeCrawl()` (`lib/crawler/analyze.ts`) hem Inngest işi hem `runCrawlPipeline` tarafından kullanılır; `runAnalysis()`'i doğrudan çağırma (başarısız tarama ve AI bot engeli kontrolü atlanır)
 - Bu ayrımı bozma: aksi hâlde her issue çiftlenir (DISMISSED + PENDING)
 - `applyAction(issueId, appliedBy)` — sadece 2 parametre
 - **Google OAuth session.user.id:** `getSessionUser()` kullan; `auth()` ile gelen `session.user.id` Google OAuth subject ID'si, DB CUID değil
