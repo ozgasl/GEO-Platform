@@ -1,7 +1,7 @@
 import { db } from '@/lib/db'
 import { calculateGeoScore } from './score'
 import { assessCrawlConfidence, type CrawlConfidenceLevel } from '@/lib/analyzer/quality'
-import type { SnapshotData, PageSnapshot, CrawlHealth } from '@/lib/types'
+import type { SnapshotData, PageSnapshot } from '@/lib/types'
 
 function getISOWeek(date: Date): number {
   const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()))
@@ -53,10 +53,10 @@ export async function generateReport(siteId: string, triggerType: 'MANUAL' | 'WE
   const period = `${now.getFullYear()}-W${String(weekNum).padStart(2, '0')}`
 
   // --- Tek güven sinyali: tüm yüzeylerin okuduğu assessCrawlConfidence ---
-  // FAILED (0 sayfa) ve PARTIAL (kısmi/throttle) için skor ÜRETME — sahte düşük/yüksek not gösterme.
-  const crawl = (snapshot.technicalDetails as { crawl?: CrawlHealth } | null)?.crawl ?? null
+  // FAILED (0 sayfa) ve PARTIAL (kısmi/throttle/eksik LLM analizi) için skor ÜRETME — sahte düşük/yüksek not gösterme.
+  const details = snapshot.technicalDetails as SnapshotData['technicalDetails']
   const crawledPageCount = (snapshot.pages as unknown as unknown[]).length
-  const confidence = assessCrawlConfidence(crawl, crawledPageCount)
+  const confidence = assessCrawlConfidence(details?.crawl, crawledPageCount, details?.analysis)
 
   if (confidence.level !== 'OK') {
     const failed = confidence.level === 'FAILED'

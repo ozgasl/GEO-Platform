@@ -32,13 +32,13 @@ export const crawlSiteJob = inngest.createFunction(
     })
 
     // Adım 2: Analiz
-    const issues = await step.run('analyse', async () => {
+    const { issues, analysis } = await step.run('analyse', async () => {
       return runAnalysis(crawlResult.snapshotId)
     })
 
-    // Adım 3: Issue kuyruğu (PILOT modunda otomatik uygulama dahil)
+    // Adım 3: Issue kuyruğu + analiz kaydı (PILOT modunda otomatik uygulama dahil)
     await step.run('queue-actions', async () => {
-      return queueActions(siteId, crawlResult.snapshotId, issues)
+      return queueActions(siteId, crawlResult.snapshotId, issues, analysis)
     })
 
     // Adım 4: lastCrawledAt güncelle

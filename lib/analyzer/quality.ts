@@ -1,5 +1,5 @@
 import { t } from '@/lib/i18n'
-import type { CrawlHealth, IssueInput } from '@/lib/types'
+import type { ContentAnalysis, CrawlHealth, IssueInput } from '@/lib/types'
 
 export interface QualityScore {
   score: number
@@ -61,6 +61,8 @@ export interface CrawlConfidence {
   discoveredPages: number | null
   // Site AI bot UA'sını (GPTBot) HTTP 403 ile engelliyor (WAF/Cloudflare) — geçici değil.
   blocked: boolean
+  // Tarama sağlam ama LLM içerik analizi bazı sayfalarda tamamlanamadı (level PARTIAL).
+  analysisIncomplete: boolean
   reason: string | null // kısa TR banner metni (level !== OK iken)
 }
 
@@ -78,11 +80,12 @@ function isAiBotBlocked(crawl: CrawlHealth | null | undefined): boolean {
 /**
  * Taramanın güven seviyesi — TÜM yüzeylerin (skor kartı, panel, rapor) okuduğu TEK sinyal.
  * FAILED: hiç sayfa yok. PARTIAL: ≥2 probe bilinmiyor VEYA ana sayfa güvenilmez VEYA sayfaların
- * >%50'si başarısız. Aksi hâlde OK. Tek probe blip + iyi kapsama → OK (panelde o probe yine "bilinmiyor").
+ * >%50'si başarısız VEYA LLM analizi tamamlanamadı. Aksi hâlde OK. Tek probe blip + iyi kapsama → OK (panelde o probe yine "bilinmiyor").
  */
 export function assessCrawlConfidence(
   crawl: CrawlHealth | null | undefined,
-  pageCount: number
+  pageCount: number,
+  analysis?: Pick<ContentAnalysis, 'failedUrls'> | null
 ): CrawlConfidence {
   const probeUnknown = {
     llms: !!crawl && isThrottledOrUnknownStatus(crawl.llmsStatus),
@@ -99,6 +102,7 @@ export function assessCrawlConfidence(
       crawledPages: 0,
       discoveredPages,
       blocked,
+      analysisIncomplete: false,
       reason: blocked
         ? "Tarama tamamlanamadı — site AI bot'larını (GPTBot) engelliyor (HTTP 403). Muhtemelen bir WAF/Cloudflare bot kuralı; bu geçici bir hız sınırı DEĞİL, yeniden denemek çözmez."
         : 'Tarama tamamlanamadı — siteye erişilemedi (site geçici olarak erişimi sınırlamış olabilir).',
@@ -122,13 +126,28 @@ export function assessCrawlConfidence(
       crawledPages: pageCount,
       discoveredPages,
       blocked,
+      analysisIncomplete: false,
       reason: blocked
         ? `Kısmi tarama — site bazı isteklerde AI bot'larını (GPTBot) engelledi (HTTP 403, WAF/Cloudflare olabilir). ${pageCount}/${denom} sayfa tarandı; skor güvenilir değil.`
         : `Kısmi tarama — site erişimi sınırladı (ör. hız sınırı). ${pageCount}/${denom} sayfa tarandı; bazı teknik kontroller tamamlanamadı. Skor güvenilir değil.`,
     }
   }
 
-  return { level: 'OK', probeUnknown, crawledPages: pageCount, discoveredPages, blocked, reason: null }
+  // LLM hatası "bulgu yok" demek DEĞİLDİR: eksik bulguyla hesaplanan skor olduğundan yüksek çıkar.
+  const failedAnalysisCount = analysis?.failedUrls?.length ?? 0
+  if (failedAnalysisCount > 0) {
+    return {
+      level: 'PARTIAL',
+      probeUnknown,
+      crawledPages: pageCount,
+      discoveredPages,
+      blocked,
+      analysisIncomplete: true,
+      reason: `Eksik analiz — ${pageCount} sayfadan ${failedAnalysisCount} tanesinde yapay zekâ içerik analizi tamamlanamadı. Bulgular eksik olabilir; skor hesaplanmadı. Sorun sitenizden kaynaklanmıyor, lütfen daha sonra yeniden tarayın.`,
+    }
+  }
+
+  return { level: 'OK', analysisIncomplete: false, probeUnknown, crawledPages: pageCount, discoveredPages, blocked, reason: null }
 }
 
 /**

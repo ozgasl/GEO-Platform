@@ -1,7 +1,7 @@
 import { chromium, type BrowserContext, type Page, type Response as PwResponse } from 'playwright'
 import { parseStringPromise } from 'xml2js'
-import crypto from 'crypto'
 import { db } from '@/lib/db'
+import { computeContentHash } from '@/lib/analyzer/page-summary'
 import type {
   PageSnapshot,
   PrioritizedUrl,
@@ -263,13 +263,6 @@ function detectBlockedBots(robotsContent: string): string[] {
   }
 
   return [...new Set(blocked)]
-}
-
-function contentHash(title: string, h1: string | null, wordCount: number): string {
-  return crypto
-    .createHash('sha256')
-    .update(`${title}|${h1 ?? ''}|${wordCount}`)
-    .digest('hex')
 }
 
 async function withConcurrencyLimit<T>(
@@ -607,7 +600,7 @@ async function crawlPageWithContext(url: string, context: BrowserContext): Promi
       hasInternalLinks,
       loadTimeMs,
       httpStatus: status,
-      contentHash: contentHash(title, h1, wordCount),
+      contentHash: computeContentHash({ title, h1, h2Array, wordCount, faqBlocks, jsonLdSchemas }),
     }
   } finally {
     await page.close()

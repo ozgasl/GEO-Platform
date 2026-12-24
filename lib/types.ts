@@ -13,7 +13,7 @@ export interface PageSnapshot {
   loadTimeMs: number
   // HTTP durum kodu (page.goto yanıtı). Yalnızca 2xx sayfalar pages[]'e girer; alan geriye dönük uyumluluk için opsiyonel.
   httpStatus?: number
-  // SHA-256(title + h1 + wordCount) — değişmemiş sayfaları LLM analizinden muaf tutmak için
+  // LLM'e giden sayfa özetinin SHA-256'sı (bkz. computeContentHash) — değişmemiş sayfaları yeniden analiz etmemek için
   contentHash: string
 }
 
@@ -61,6 +61,21 @@ export interface ContentIssue {
   contentGap: string | null
 }
 
+// LLM analizinin snapshot'a kaydedilen sonucu (technicalDetails.analysis).
+// Sonraki tarama, değişmemiş sayfalar için bu sonuçları yeniden kullanır.
+export interface ContentAnalysis {
+  results: ContentIssue[]
+  // LLM'in analiz edemediği sayfalar (API hatası, bozuk yanıt). Boş değilse skor güvenilir değildir.
+  failedUrls: string[]
+}
+
+// runAnalysis() dönüş değeri
+export interface AnalysisResult {
+  issues: IssueInput[]
+  // null: snapshot zaten analiz edilmiş — kayıtlı analiz değiştirilmez
+  analysis: ContentAnalysis | null
+}
+
 // Kural ve LLM motorlarının Issue oluşturmak için kullandığı girdi
 export interface IssueInput {
   snapshotId: string
@@ -71,6 +86,8 @@ export interface IssueInput {
   impact: string
   actionType: 'AUTO_FIX' | 'CONTENT_SUGGESTION' | 'MANUAL_REQUIRED'
   actionPayload?: Record<string, unknown>
+  // Kullanıcının önceki taramada reddettiği öneri DISMISSED olarak taşınır; belirtilmezse PENDING
+  status?: 'PENDING' | 'DISMISSED'
 }
 
 // Kural motoruna geçirilen zenginleştirilmiş snapshot
@@ -93,6 +110,8 @@ export interface SnapshotData {
     sitemapUrlCount?: number | null
     // Crawl sağlığı — 429/5xx rate-limit teşhisi ve "tarama başarısız" tespiti için
     crawl?: CrawlHealth | null
+    // LLM içerik analizi — eski snapshot'larda bulunmaz
+    analysis?: ContentAnalysis | null
   } | null
 }
 

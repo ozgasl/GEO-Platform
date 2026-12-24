@@ -27,8 +27,8 @@ export async function runCrawlPipeline(siteId: string): Promise<void> {
     }
 
     // Önce analiz (idempotency: mevcut issue varsa atlar) — sonra bot-block'u başa ekleyip tek seferde kuyrukla.
-    const issues = await runAnalysis(crawlResult.snapshotId)
-    await queueActions(siteId, crawlResult.snapshotId, botBlock ? [botBlock, ...issues] : issues)
+    const { issues, analysis } = await runAnalysis(crawlResult.snapshotId)
+    await queueActions(siteId, crawlResult.snapshotId, botBlock ? [botBlock, ...issues] : issues, analysis)
   } catch (err) {
     console.error(`[crawl-pipeline] siteId=${siteId} başarısız:`, err)
   }

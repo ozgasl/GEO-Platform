@@ -10,7 +10,7 @@ import SnippetPanel from '@/components/dashboard/SnippetPanel'
 import ModeToggle from '@/components/dashboard/ModeToggle'
 import ScanButton from '@/components/dashboard/ScanButton'
 import { computeTechnicalScores, assessCrawlConfidence, type QualityScore } from '@/lib/analyzer/quality'
-import type { PageSnapshot, CrawlHealth } from '@/lib/types'
+import type { PageSnapshot, CrawlHealth, SnapshotData } from '@/lib/types'
 
 function brandName(nameOrUrl: string): string {
   try {
@@ -141,9 +141,9 @@ export default async function SiteDetailPage({ params }: { params: { siteId: str
     : null
 
   // Tek güven sinyali — skor kartı, panel ve banner hepsi bunu okur.
-  const crawlHealth = (snapshot?.technicalDetails as { crawl?: CrawlHealth } | null)?.crawl ?? null
+  const details = snapshot?.technicalDetails as SnapshotData['technicalDetails']
   const confidence = snapshot
-    ? assessCrawlConfidence(crawlHealth, (snapshot.pages as unknown[]).length)
+    ? assessCrawlConfidence(details?.crawl, (snapshot.pages as unknown[]).length, details?.analysis)
     : null
 
   // Tarama güveni OK ise Danışman fix çıktıları üretilir (yalnızca doğrulanmış bulgular).
@@ -228,7 +228,7 @@ export default async function SiteDetailPage({ params }: { params: { siteId: str
           ) : confidence.level === 'FAILED' ? (
             <span className="inline-flex items-center gap-1.5 rounded-full font-semibold ring-1 bg-red-50 text-red-700 ring-red-200 text-sm px-3 py-1.5">Tarama başarısız</span>
           ) : confidence.level === 'PARTIAL' ? (
-            <span className="inline-flex items-center gap-1.5 rounded-full font-semibold ring-1 bg-gray-100 text-gray-600 ring-gray-200 text-sm px-3 py-1.5" title="Site erişimi sınırladı; skor güvenilir değil.">Kısmi tarama</span>
+            <span className="inline-flex items-center gap-1.5 rounded-full font-semibold ring-1 bg-gray-100 text-gray-600 ring-gray-200 text-sm px-3 py-1.5" title={confidence.analysisIncomplete ? 'İçerik analizi tamamlanamadı; skor hesaplanmadı.' : 'Site erişimi sınırladı; skor güvenilir değil.'}>{confidence.analysisIncomplete ? 'Eksik analiz' : 'Kısmi tarama'}</span>
           ) : geoScore ? (
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <ScoreBadge score={geoScore.total} size="lg" />

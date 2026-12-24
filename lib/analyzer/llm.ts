@@ -1,6 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk'
-import type { ContentIssue, PageSnapshot, SnapshotData } from '@/lib/types'
-import { getSchemaTypes } from './schema'
+import type { ContentAnalysis, ContentIssue, PageSnapshot, SnapshotData } from '@/lib/types'
+import { summarizePage } from './page-summary'
 
 // Maliyet/performans dengesi için claude-sonnet-4-5 kullanıyoruz.
 // Güncellemek için bu sabiti değiştirin.
@@ -12,42 +12,65 @@ const client = new Anthropic({
 
 // ----- İçerik analizi -----
 
+const BATCH_SIZE = 3
+
+const normalizeUrl = (u: string): string => u.replace(/\/$/, '')
+
 /**
- * Maksimum 5 sayfayı tek bir Claude çağrısında analiz eder.
+ * LLM yanıtını doğrular ve istenen sayfalarla eşleştirir.
+ * Yanıtta olmayan veya geçersiz sayfalar sonuçtan çıkarılır (çağıran bunları başarısız sayar).
+ */
+export function parseContentIssues(raw: string, pages: PageSnapshot[]): ContentIssue[] {
+  // Claude bazen JSON'ı ```json ... ``` içinde dönebilir — fence'leri temizle
+  const cleaned = raw
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```\s*$/i, '')
+    .trim()
+
+  const parsed = JSON.parse(cleaned) as { pages?: Partial<ContentIssue>[] } | null
+  const items = Array.isArray(parsed?.pages) ? parsed.pages : []
+
+  return pages.flatMap(page => {
+    const item = items.find(i => typeof i?.url === 'string' && normalizeUrl(i.url) === normalizeUrl(page.url))
+    if (!item || typeof item.answerDensity !== 'number') return []
+    return [{
+      url: page.url,
+      answerDensity: item.answerDensity,
+      missingQuestions: Array.isArray(item.missingQuestions) ? item.missingQuestions : [],
+      suggestedFaqItems: Array.isArray(item.suggestedFaqItems) ? item.suggestedFaqItems : [],
+      schemaRecommendation: item.schemaRecommendation?.type ? item.schemaRecommendation : null,
+      contentGap: item.contentGap ?? null,
+    }]
+  })
+}
+
+/**
+ * En fazla 3 sayfayı tek bir Claude çağrısında analiz eder.
  * Tam HTML yerine yapılandırılmış özet göndererek token maliyetini düşürür.
+ * API hatasında veya bozuk yanıtta hata FIRLATIR — hatayı "bulgu yok" gibi göstermez.
  */
 export async function analyzePageContent(pages: PageSnapshot[]): Promise<ContentIssue[]> {
   if (pages.length === 0) return []
 
-  const batch = pages.slice(0, 3)
+  const batch = pages.slice(0, BATCH_SIZE)
 
-  const pagesSummary = batch.map(p => ({
-    url: p.url,
-    title: p.title,
-    h1: p.h1,
-    h2Array: p.h2Array.slice(0, 8),
-    wordCount: p.wordCount,
-    faqCount: p.faqBlocks.length,
-    existingSchemas: getSchemaTypes(p.jsonLdSchemas),
-    faqSamples: p.faqBlocks.slice(0, 3).map(f => f.question),
-  }))
+  const pagesSummary = batch.map(p => ({ url: p.url, ...summarizePage(p) }))
 
   const prompt = JSON.stringify(pagesSummary, null, 2)
 
-  try {
-    const response = await client.messages.create({
-      model: MODEL,
-      max_tokens: 4096,
-      system: `Sen bir GEO (Generative Engine Optimization) uzmanısın.
+  const response = await client.messages.create({
+    model: MODEL,
+    max_tokens: 4096,
+    system: `Sen bir GEO (Generative Engine Optimization) uzmanısın.
 Görevin: web sayfalarını AI arama motorlarının bakış açısıyla analiz etmek.
 Bir AI motoru (ChatGPT, Claude, Perplexity) belirli bir soruya yanıt ararken bu sayfaları kaynak olarak kullanır mı? Kullanmak için ne eksik?
 
 Yanıtını YALNIZCA geçerli JSON olarak ver. Başka hiçbir metin yazma.
 JSON yapısı: { "pages": [ { "url": string, "answerDensity": number, "missingQuestions": string[], "suggestedFaqItems": [{"question": string, "answer": string}], "schemaRecommendation": {"type": string, "reason": string} | null, "contentGap": string | null } ] }`,
-      messages: [
-        {
-          role: 'user',
-          content: `Şu ${batch.length} sayfayı analiz et:
+    messages: [
+      {
+        role: 'user',
+        content: `Şu ${batch.length} sayfayı analiz et:
 
 ${prompt}
 
@@ -57,25 +80,14 @@ Her sayfa için:
 3. suggestedFaqItems: AI görünürlüğü için önerilen soru-cevap çiftleri (maksimum 3)
 4. schemaRecommendation: Eklenmesi gereken schema türü ve kısa gerekçe (zaten varsa null)
 5. contentGap: Bu sayfada olmayan ama AI görünürlüğü için kritik olan içerik türü (varsa)`,
-        },
-      ],
-    })
+      },
+    ],
+  })
 
-    const raw =
-      response.content[0].type === 'text' ? response.content[0].text : ''
+  const raw =
+    response.content[0].type === 'text' ? response.content[0].text : ''
 
-    // Claude bazen JSON'ı ```json ... ``` içinde dönebilir — fence'leri temizle
-    const cleaned = raw
-      .replace(/^```(?:json)?\s*/i, '')
-      .replace(/\s*```\s*$/i, '')
-      .trim()
-
-    const parsed = JSON.parse(cleaned) as { pages: ContentIssue[] }
-    return parsed.pages ?? []
-  } catch (err) {
-    console.error('[LLM] analyzePageContent başarısız:', err)
-    return []
-  }
+  return parseContentIssues(raw, batch)
 }
 
 // ----- llms.txt üretimi -----
@@ -282,17 +294,42 @@ Bu bulguyu gidermek için yayınlanabilir hazır metni üret.`,
 // ----- Toplu analiz yardımcısı -----
 
 /**
- * Sayfaları 5'erli gruplar halinde analiz eder.
- * Maliyet optimizasyonu: sadece değişmiş sayfalar geçilmeli.
+ * Sayfaları gruplar hâlinde analiz eder; analiz edilemeyen sayfaları failedUrls ile bildirir.
+ * Yanıt bozuk/eksikse sayfalar bir kez tek tek denenir. API hatasında (kredi, anahtar, hız sınırı)
+ * tekrar denenmez — SDK geçici hataları zaten kendisi yeniden dener.
  */
-export async function analyzePagesBatched(pages: PageSnapshot[]): Promise<ContentIssue[]> {
+export async function analyzePagesBatched(
+  pages: PageSnapshot[],
+  analyze: (batch: PageSnapshot[]) => Promise<ContentIssue[]> = analyzePageContent
+): Promise<ContentAnalysis> {
   const results: ContentIssue[] = []
+  const failedUrls: string[] = []
 
-  for (let i = 0; i < pages.length; i += 3) {
-    const batch = pages.slice(i, i + 3)
-    const batchResults = await analyzePageContent(batch)
-    results.push(...batchResults)
+  async function run(batch: PageSnapshot[]): Promise<void> {
+    let missing = batch
+    let retryable = true
+    try {
+      const batchResults = await analyze(batch)
+      results.push(...batchResults)
+      const done = new Set(batchResults.map(r => r.url))
+      missing = batch.filter(p => !done.has(p.url))
+    } catch (err) {
+      console.error('[LLM] analyzePageContent başarısız:', err)
+      retryable = !(err instanceof Anthropic.APIError)
+    }
+
+    if (missing.length === 0) return
+    if (retryable && batch.length > 1) {
+      for (const page of missing) await run([page])
+      return
+    }
+    console.error(`[LLM] ${missing.length} sayfa analiz edilemedi: ${missing.map(p => p.url).join(', ')}`)
+    failedUrls.push(...missing.map(p => p.url))
   }
 
-  return results
+  for (let i = 0; i < pages.length; i += BATCH_SIZE) {
+    await run(pages.slice(i, i + BATCH_SIZE))
+  }
+
+  return { results, failedUrls }
 }
