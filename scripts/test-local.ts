@@ -31,6 +31,7 @@ import { generateReport } from '../lib/reports/generator'
 import Anthropic from '@anthropic-ai/sdk'
 import { runAnalysis, splitByPriorAnalysis } from '../lib/analyzer/index'
 import { analyzePagesBatched, parseContentIssues } from '../lib/analyzer/llm'
+import { analyzeCrawl } from '../lib/crawler/analyze'
 import { computeContentHash } from '../lib/analyzer/page-summary'
 import type { ContentAnalysis, ContentIssue } from '../lib/types'
 import { functions } from '../lib/inngest/functions'
@@ -1074,6 +1075,42 @@ async function main() {
   assert(okAnalysis.level === 'OK' && !okAnalysis.analysisIncomplete, 'assessCrawlConfidence: başarısız sayfa yok → OK')
   assert(!assessCrawlConfidence(ch({ homepageStatus: 429 }), 2, { failedUrls: ['x'] }).analysisIncomplete,
     'assessCrawlConfidence: tarama sorunu analiz sorunundan önce raporlanır')
+
+  // ─────────────────────────────────────────────
+  console.log('\n' + bold('15. analyzeCrawl — başarısız tarama ve AI bot engeli'))
+  // ─────────────────────────────────────────────
+  const f403 = (n: number) => Array.from({ length: n }, (_, i) => ({ url: `https://llm.example.com/x${i}`, status: 403 }))
+  assert(detectAiBotBlock(ch({ discoveredCount: 20, failures: f403(1) }), 's') === null, 'detectAiBotBlock: 20 sayfadan 1\'i 403 → engel DEĞİL')
+  assert(detectAiBotBlock(ch({ discoveredCount: 20, failures: f403(15) }), 's') !== null, 'detectAiBotBlock: sayfaların çoğu 403 → engel')
+
+  let analyzeCalls = 0
+  const fakeAnalyze = (analysis: ContentAnalysis | null) => async () => { analyzeCalls++; return { issues: [], analysis } }
+  const emptyAnalysis: ContentAnalysis = { results: [], failedUrls: [] }
+  const realWarn = console.warn
+  console.warn = () => {}
+  const blockedHealth = ch({ homepageStatus: 403, robotsStatus: 403, sitemapStatus: 403, llmsStatus: 403, discoveredCount: 1, failures: f403(1) })
+  const blockedSnap = await db.snapshot.create({
+    data: {
+      siteId: llmSite.id, crawledAt: new Date(scanClock += 60_000),
+      hasLlmsTxt: false, llmsTxtContent: null, hasRobotsTxt: false, robotsBlocksAI: false,
+      hasSitemap: false, httpsEnabled: true, pages: [],
+      technicalDetails: { allowedBots: [], crawl: blockedHealth } as unknown as object,
+    },
+  })
+  const crawlOf = (crawlHealth: CrawlHealth, pages: unknown[]) => ({ siteId: llmSite.id, snapshotId: blockedSnap.id, crawlHealth, pages })
+  const blockedRes = await analyzeCrawl(crawlOf(blockedHealth, []), fakeAnalyze(emptyAnalysis))
+  assert(blockedRes.issues.length === 1 && blockedRes.issues[0].severity === 'CRITICAL', 'analyzeCrawl: 0 sayfa + 403 → yalnızca CRITICAL engel bulgusu')
+  const downRes = await analyzeCrawl(crawlOf(ch({ homepageStatus: 503 }), []), fakeAnalyze(emptyAnalysis))
+  assert(downRes.issues.length === 0, 'analyzeCrawl: site erişilemez → sahte bulgu yok')
+  assert(analyzeCalls === 0, 'analyzeCrawl: başarısız taramada analiz çağrılmaz')
+  console.warn = realWarn
+  assert((await analyzeCrawl(crawlOf(ch({ homepageStatus: 403 }), [1]), fakeAnalyze(emptyAnalysis))).issues.length === 1, 'analyzeCrawl: kısmi tarama + 403 → engel bulgusu analize eklenir')
+  assert((await analyzeCrawl(crawlOf(ch({ homepageStatus: 403 }), [1]), fakeAnalyze(null))).issues.length === 0, 'analyzeCrawl: zaten analiz edilmiş → engel bulgusu çiftlenmez')
+
+  await queueActions(llmSite.id, blockedSnap.id, blockedRes.issues, blockedRes.analysis)
+  const blockedReport = await generateReport(llmSite.id)
+  assert(blockedReport.confidence === 'FAILED' && blockedReport.score === null, 'Engelli site raporu: FAILED, skor yok')
+  assert(blockedReport.topIssues.length === 1 && blockedReport.topIssues[0].severity === 'CRITICAL', 'Engelli site raporu: kritik uyarı bulgular arasında')
 
   await db.report.deleteMany({ where: { siteId: llmSite.id } })
   await db.issue.deleteMany({ where: { snapshot: { siteId: llmSite.id } } })

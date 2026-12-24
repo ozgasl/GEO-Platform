@@ -67,14 +67,17 @@ export interface CrawlConfidence {
 }
 
 /**
- * AI bot UA'sı sayfa erişiminde 403 ile engellendi mi? Ana sayfa 403 VEYA sayfa taramalarında
- * 403 = WAF/Cloudflare UA engeli. (Yalnızca korumalı tek bir probe yolu 403 dönerse — sayfalar
- * açıkken — bunu engel saymayız, yanlış pozitif olmasın.)
+ * AI bot UA'sı sayfa erişiminde 403 ile engellendi mi? Ana sayfa 403 VEYA hedeflenen sayfaların
+ * çoğunluğu 403 = WAF/Cloudflare UA engeli. Birkaç korumalı sayfa (ör. üye alanı) ya da yalnızca bir
+ * probe yolu 403 dönerse bunu site geneli engel saymayız, yanlış pozitif olmasın.
  */
 function isAiBotBlocked(crawl: CrawlHealth | null | undefined): boolean {
   if (!crawl) return false
   if (crawl.homepageStatus === 403) return true
-  return crawl.failures?.some(f => f.status === 403) ?? false
+  const forbidden = crawl.failures?.filter(f => f.status === 403).length ?? 0
+  if (forbidden === 0) return false
+  // discoveredCount eski snapshot'larda yok — oran hesaplanamaz, 403 varsa engel say
+  return crawl.discoveredCount == null || forbidden > crawl.discoveredCount / 2
 }
 
 /**

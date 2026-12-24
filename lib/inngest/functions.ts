@@ -1,7 +1,7 @@
 import { inngest } from './client'
 import { db } from '@/lib/db'
 import { crawlSite } from '@/lib/crawler'
-import { runAnalysis } from '@/lib/analyzer'
+import { analyzeCrawl } from '@/lib/crawler/analyze'
 import { queueActions } from '@/lib/actions/queue'
 import { generateReport } from '@/lib/reports/generator'
 import { sendReportEmail } from '@/lib/reports/email'
@@ -31,9 +31,9 @@ export const crawlSiteJob = inngest.createFunction(
       return crawlSite(siteId)
     })
 
-    // Adım 2: Analiz
+    // Adım 2: Analiz (başarısız taramada atlanır; AI bot engeli CRITICAL bulgu olur)
     const { issues, analysis } = await step.run('analyse', async () => {
-      return runAnalysis(crawlResult.snapshotId)
+      return analyzeCrawl(crawlResult)
     })
 
     // Adım 3: Issue kuyruğu + analiz kaydı (PILOT modunda otomatik uygulama dahil)
