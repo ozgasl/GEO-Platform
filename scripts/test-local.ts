@@ -28,6 +28,11 @@ import { calculateGeoScore } from '../lib/reports/score'
 import { isSitemapIncomplete, isCrawlDegenerate, isThrottledOrUnknownStatus, assessCrawlConfidence, computeTechnicalScores, detectAiBotBlock } from '../lib/analyzer/quality'
 import type { CrawlHealth } from '../lib/types'
 import { generateReport } from '../lib/reports/generator'
+import Anthropic from '@anthropic-ai/sdk'
+import { runAnalysis, splitByPriorAnalysis } from '../lib/analyzer/index'
+import { analyzePagesBatched, parseContentIssues } from '../lib/analyzer/llm'
+import { computeContentHash } from '../lib/analyzer/page-summary'
+import type { ContentAnalysis, ContentIssue } from '../lib/types'
 import { functions } from '../lib/inngest/functions'
 import type { SnapshotData, PageSnapshot, IssueInput } from '../lib/types'
 
@@ -951,6 +956,130 @@ async function main() {
   await db.site.delete({ where: { id: partSite.id } })
   await db.user.delete({ where: { id: partUser.id } })
   assert(true, 'Crawl Confidence test verisi temizlendi')
+
+  // ─────────────────────────────────────────────
+  console.log('\n' + bold('14. LLM analizi — sonuç taşıma, değişiklik algılama, hata görünürlüğü'))
+  // ─────────────────────────────────────────────
+
+  // 14a: contentHash, LLM'in gördüğü her değişikliği yakalar
+  const hashBase = makePage()
+  const baseHash = computeContentHash(hashBase)
+  assert(computeContentHash(makePage()) === baseHash, 'contentHash: aynı içerik → aynı hash')
+  assert(computeContentHash(makePage({ jsonLdSchemas: [{ '@type': 'Organization' }] })) !== baseHash, 'contentHash: schema eklendi → değişir')
+  assert(computeContentHash(makePage({ faqBlocks: [{ question: 'Fiyat nedir?' }] })) !== baseHash, 'contentHash: SSS eklendi → değişir')
+  assert(computeContentHash(makePage({ h2Array: ['Yeni başlık'] })) !== baseHash, 'contentHash: H2 değişti → değişir')
+  assert(computeContentHash(makePage({ url: 'https://example.com/x', loadTimeMs: 1 })) === baseHash, 'contentHash: yükleme süresi hash\'i etkilemez')
+
+  // 14b: yanıt doğrulama
+  const llmPage = (n: number) => makePage({ url: `https://llm.example.com/p${n}`, contentHash: `h${n}` })
+  const llmResult = (url: string): ContentIssue => ({
+    url, answerDensity: 2, missingQuestions: ['Soru?'], suggestedFaqItems: [{ question: 'S', answer: 'C' }],
+    schemaRecommendation: null, contentGap: 'Net tanım yok',
+  })
+  const parsedIssues = parseContentIssues(
+    '```json\n{"pages":[{"url":"https://llm.example.com/p1/","answerDensity":7},{"url":"https://llm.example.com/p2"}]}\n```',
+    [llmPage(1), llmPage(2)]
+  )
+  assert(parsedIssues.length === 1 && parsedIssues[0].url === 'https://llm.example.com/p1',
+    'parseContentIssues: sondaki / farkı eşleşir, skorsuz sayfa sonuçtan çıkar')
+  assert(parsedIssues[0].suggestedFaqItems.length === 0, 'parseContentIssues: eksik alanlar boş diziye tamamlanır')
+
+  // 14c: analyzePagesBatched — hata görünürlüğü ve tekrar deneme
+  const realConsoleError = console.error
+  console.error = () => {}
+  const fourPages = [1, 2, 3, 4].map(llmPage)
+  let llmCalls = 0
+  const apiDown = await analyzePagesBatched(fourPages, async () => {
+    llmCalls++
+    throw new Anthropic.APIError(400, undefined, 'credit balance is too low', undefined)
+  })
+  assert(apiDown.results.length === 0 && apiDown.failedUrls.length === 4, 'analyzePagesBatched: API hatası → tüm sayfalar failedUrls')
+  assert(llmCalls === 2, 'analyzePagesBatched: API hatasında tek tek denenmez', `çağrı: ${llmCalls}`)
+  const badJson = await analyzePagesBatched(fourPages, async b => {
+    if (b.length > 1) throw new SyntaxError('kesik JSON')
+    return b.map(p => llmResult(p.url))
+  })
+  assert(badJson.results.length === 4 && badJson.failedUrls.length === 0, 'analyzePagesBatched: bozuk yanıt → tek tek denenip kurtarılır')
+  const omitted = await analyzePagesBatched(fourPages, async b => b.filter(p => !p.url.endsWith('p2')).map(p => llmResult(p.url)))
+  assert(omitted.results.length === 3 && omitted.failedUrls.join() === 'https://llm.example.com/p2',
+    'analyzePagesBatched: yanıtta atlanan sayfa failedUrls\'e girer')
+  console.error = realConsoleError
+
+  // 14d: splitByPriorAnalysis
+  const split = splitByPriorAnalysis(
+    [llmPage(1), makePage({ url: 'https://llm.example.com/p2', contentHash: 'değişti' }), llmPage(3)],
+    { pages: [llmPage(1), llmPage(2), llmPage(3)], results: [llmResult('https://llm.example.com/p1'), llmResult('https://llm.example.com/p2')] }
+  )
+  assert(split.reused.map(r => r.url).join() === 'https://llm.example.com/p1', 'splitByPriorAnalysis: değişmeyen sayfa yeniden kullanılır')
+  assert(split.toAnalyze.length === 2, 'splitByPriorAnalysis: değişen + önceki sonucu olmayan sayfa analiz edilir')
+  assert(splitByPriorAnalysis([llmPage(1)], null).toAnalyze.length === 1, 'splitByPriorAnalysis: kayıt yok (eski snapshot) → analiz edilir')
+
+  // 14e: uçtan uca — art arda taramalar
+  const llmUser = await db.user.create({ data: { email: 'llm_test@geo-platform.local', name: 'LLM Test' } })
+  const llmSite = await db.site.create({
+    data: { userId: llmUser.id, url: 'https://llm.example.com', name: '__test_llm__', mode: 'ADVISOR' },
+  })
+  let scanClock = Date.now() - 1_000_000
+  async function scan(pages: PageSnapshot[], analyze?: (p: PageSnapshot[]) => Promise<ContentAnalysis>) {
+    let sent: string[] = []
+    const snap = await db.snapshot.create({
+      data: {
+        siteId: llmSite.id, crawledAt: new Date(scanClock += 60_000),
+        hasLlmsTxt: false, llmsTxtContent: null, hasRobotsTxt: true, robotsBlocksAI: false,
+        hasSitemap: true, httpsEnabled: true,
+        pages: pages as unknown as object[],
+        technicalDetails: { allowedBots: [], crawl: ch() } as unknown as object,
+      },
+    })
+    const { issues, analysis } = await runAnalysis(snap.id, async p => {
+      sent = p.map(x => x.url)
+      return analyze ? analyze(p) : { results: p.map(x => llmResult(x.url)), failedUrls: [] }
+    })
+    await queueActions(llmSite.id, snap.id, issues, analysis)
+    const saved = await db.issue.findMany({ where: { snapshotId: snap.id, category: 'CONTENT', actionType: 'CONTENT_SUGGESTION' } })
+    const llmIssues = saved.filter(i => /yetersiz yanıt|FAQ içeriği/.test(i.title))
+    return { snap, sent, llmIssues, report: await generateReport(llmSite.id) }
+  }
+
+  const sitePages = [llmPage(1), llmPage(2)]
+  const scan1 = await scan(sitePages)
+  assert(scan1.sent.length === 2 && scan1.llmIssues.length === 4, 'Tarama 1: iki sayfa analiz edildi, 4 öneri')
+  const scan1Snap = await db.snapshot.findUniqueOrThrow({ where: { id: scan1.snap.id } })
+  const scan1Details = scan1Snap.technicalDetails as unknown as { crawl?: unknown; analysis?: ContentAnalysis }
+  assert(scan1Details.analysis?.results.length === 2 && !!scan1Details.crawl, 'Tarama 1: analiz kaydedildi, crawl bilgisi korundu')
+
+  const scan2 = await scan(sitePages)
+  assert(scan2.sent.length === 0, 'Tarama 2 (değişmedi): LLM çağrılmadı')
+  assert(scan2.llmIssues.length === 4, 'Tarama 2 (değişmedi): öneriler korundu')
+  assert(scan2.report.score === scan1.report.score && scan2.report.score !== null, 'Tarama 2 (değişmedi): skor yükselmedi',
+    `${scan1.report.score} → ${scan2.report.score}`)
+
+  await db.issue.update({ where: { id: scan2.llmIssues.find(i => i.title.startsWith('FAQ'))!.id }, data: { status: 'DISMISSED' } })
+  const scan3 = await scan(sitePages)
+  const scan4 = await scan(sitePages)
+  assert(scan3.llmIssues.filter(i => i.status === 'DISMISSED').length === 1, 'Tarama 3: reddedilen öneri reddedilmiş kalır')
+  assert(scan4.llmIssues.filter(i => i.status === 'DISMISSED').length === 1, 'Tarama 4: reddetme sonraki taramalara da taşınır')
+
+  const changed = [llmPage(1), makePage({ url: 'https://llm.example.com/p2', contentHash: 'yeni' })]
+  const scan5 = await scan(changed, async p => ({ results: [], failedUrls: p.map(x => x.url) }))
+  assert(scan5.sent.join() === 'https://llm.example.com/p2', 'Tarama 5: yalnızca değişen sayfa gönderildi')
+  assert(scan5.report.confidence === 'PARTIAL' && scan5.report.score === null, 'Tarama 5 (LLM hatası): skor üretilmez')
+  assert(scan5.report.summary.includes('Eksik analiz'), 'Tarama 5 (LLM hatası): özet "Eksik analiz" der')
+
+  const scan6 = await scan(changed)
+  assert(scan6.sent.join() === 'https://llm.example.com/p2', 'Tarama 6: başarısız sayfa yeniden denenir, diğeri taşınır')
+  assert(scan6.report.confidence === 'OK' && scan6.report.score !== null, 'Tarama 6: analiz tamamlanınca skor geri gelir')
+
+  const okAnalysis = assessCrawlConfidence(ch(), 5, { failedUrls: [] })
+  assert(okAnalysis.level === 'OK' && !okAnalysis.analysisIncomplete, 'assessCrawlConfidence: başarısız sayfa yok → OK')
+  assert(!assessCrawlConfidence(ch({ homepageStatus: 429 }), 2, { failedUrls: ['x'] }).analysisIncomplete,
+    'assessCrawlConfidence: tarama sorunu analiz sorunundan önce raporlanır')
+
+  await db.report.deleteMany({ where: { siteId: llmSite.id } })
+  await db.issue.deleteMany({ where: { snapshot: { siteId: llmSite.id } } })
+  await db.snapshot.deleteMany({ where: { siteId: llmSite.id } })
+  await db.site.delete({ where: { id: llmSite.id } })
+  await db.user.delete({ where: { id: llmUser.id } })
 
   // SONUÇ
   console.log('\n' + '═'.repeat(50))
